@@ -53,4 +53,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         shell: pwsh
-        run: gh release create "v$env:GITHUB_RUN_NUMBER" dist/PZMusicBuilder.exe PZMusicBuilder.zip --title "Version $env:GITHUB_RUN_NUMBER" --generate-notes --latest
+        run: |
+          $tag = "v$env:GITHUB_RUN_NUMBER"
+          @(
+            "Released PZ Music Builder, Requires the mod True Moozic on project zomboid."
+            ""
+            "**Download PZMusicBuilder.zip, not the .exe**  "
+            "**TechnicalChangelog:** https://github.com/$env:GITHUB_REPOSITORY/commits/$tag"
+          ) | Set-Content notes.md -Encoding utf8
+          gh release create $tag dist/PZMusicBuilder.exe PZMusicBuilder.zip --title "PZ Music Builder | Version $env:GITHUB_RUN_NUMBER" --notes-file notes.md --latest
