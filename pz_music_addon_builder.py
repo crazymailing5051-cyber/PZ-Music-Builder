@@ -140,6 +140,62 @@ def install_update(url, size, exe):
         raise
 
 
+def local_cover(path):
+    """Projects remember where each cover was. Point at our own copy if the app folder has moved."""
+    parts = re.split(r"[\\/]", str(path or ""))
+    if len(parts) > 1 and parts[-2] == COVER_DIR.name and (COVER_DIR / parts[-1]).is_file():
+        return str(COVER_DIR / parts[-1])
+    return path
+
+
+def import_folder(old):
+    """Bring projects, covers and converted songs over from another copy of the app.
+
+    Nothing already here is overwritten, and the old folder is left as it was.
+    Returns (projects imported, number of other files copied).
+    """
+    old = Path(old)
+    if old.name.lower() == "saves":
+        old = old.parent
+    copied = 0
+    for target in (COVER_DIR, OGG_DIR):
+        source = old / target.name
+        if source.is_dir() and source.resolve() != target.resolve():
+            target.mkdir(exist_ok=True)
+            for f in source.iterdir():
+                if f.is_file() and not (target / f.name).exists():
+                    shutil.copy2(f, target / f.name)
+                    copied += 1
+    if (old / "ffmpeg.exe").is_file() and not (APP_DIR / "ffmpeg.exe").exists():
+        shutil.copy2(old / "ffmpeg.exe", APP_DIR / "ffmpeg.exe")
+        copied += 1
+
+    projects = []
+    # older versions saved projects anywhere, often straight into the app folder
+    for f in [*old.glob("*.pzmusic"), *old.glob("Saves/*.pzmusic")]:
+        if f.parent.resolve() == SAVE_DIR.resolve():
+            continue
+        try:
+            data = json.loads(f.read_text("utf-8"))
+            for t in data.get("tracks", []):
+                t["icon"] = local_cover(t.get("icon", ""))
+        except (OSError, ValueError, AttributeError):
+            continue
+        text = json.dumps(data, indent=2)
+        SAVE_DIR.mkdir(exist_ok=True)
+        dst, n = SAVE_DIR / f.name, 1
+        if f.stem.startswith("autosave"):
+            dst = SAVE_DIR / f"imported {f.name}"  # don't clash with this copy's own auto-save
+        stem = dst.stem
+        while dst.exists() and dst.read_text("utf-8") != text:
+            n += 1
+            dst = SAVE_DIR / f"{stem} ({n}).pzmusic"
+        dst.write_text(text, "utf-8")
+        shutil.copystat(f, dst)  # keep the date, so the newest is still the newest
+        projects.append(dst)
+    return projects, copied
+
+
 def load_templates():
     tpl = dict(DEFAULT_TEMPLATES)
     if TEMPLATE_FILE.exists():
@@ -938,6 +994,7 @@ class App:
         m.add_command(label="Open project...", command=self.open_project)
         m.add_command(label="Save", command=self.save_project)
         m.add_command(label="Save as...", command=lambda: self.save_project(True))
+        m.add_command(label="Import from an older folder...", command=self.import_old)
         m.add_separator()
         m.add_command(label="Open Saves folder", command=lambda: (SAVE_DIR.mkdir(exist_ok=True), self.open_folder(SAVE_DIR)))
         m.add_command(label="Open output folder", command=lambda: self.open_folder(self.v["out"].get()))
@@ -2294,9 +2351,32 @@ class App:
         self.status.set(f"Saved {self.project}")
         return True
 
-    def open_project(self):
+    def import_old(self):
+        if self.pending:
+            messagebox.showinfo("Import", "Wait for the song lookup to finish first.")
+            return
+        folder = filedialog.askdirectory(title="Pick your old PZMusic folder")
+        if not folder:
+            return
+        try:
+            projects, copied = import_folder(folder)
+        except OSError as ex:
+            messagebox.showerror("Import", str(ex))
+            return
+        if not projects:
+            messagebox.showinfo("Import", f"Copied {copied} file(s), but found no saved projects (.pzmusic) there."
+                                          "\n\nIf you saved yours somewhere else, use Project > Open project.")
+            return
+        newest = max(projects, key=lambda f: f.stat().st_mtime)
+        unsaved = self.tracks and self.state_text() != self.saved_state
+        warning = "\n\nUnsaved changes to the current list will be lost." if unsaved else ""
+        if messagebox.askyesno("Import", f"Imported {len(projects)} project(s) into Saves and copied {copied} other "
+                                         f"file(s).\n\nOpen {newest.name} now?{warning}"):
+            self.open_project(newest)
+
+    def open_project(self, p=None):
         SAVE_DIR.mkdir(exist_ok=True)
-        p = filedialog.askopenfilename(filetypes=PROJECT_TYPES, initialdir=SAVE_DIR)
+        p = p or filedialog.askopenfilename(filetypes=PROJECT_TYPES, initialdir=SAVE_DIR)
         if not p:
             return
         try:
@@ -2321,6 +2401,7 @@ class App:
         self.mono.set(data.get("mono", False))
         self.auto_spawn.set(data.get("auto_spawn", True))
         for t in data.get("tracks", []):
+            t["icon"] = local_cover(t.get("icon", ""))
             t.setdefault("looked_up", bool(t.get("albums") or t.get("year")))
             t.setdefault("manual", True)  # older projects: keep the albums and types you already set up
             self.insert_track(t)
