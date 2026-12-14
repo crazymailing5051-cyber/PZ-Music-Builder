@@ -13,5 +13,3 @@ The app offers updates itself, or choose **Help > Check for updates**. Projects 
 Online lookup sends song titles and artists to Apple (iTunes), Deezer, and MusicBrainz.
 
 The package includes ffmpeg under its own licence (`ffmpeg-LICENSE.txt`), from [BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds).
-
-Windows may warn that the app is from an unknown publisher. Only share music you have the right to share.
