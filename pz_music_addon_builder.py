@@ -844,6 +844,10 @@ def convert_cached(ff, srcs, dst, quality, mono, name):
     safe = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "", name).strip(" .")[:80] or "Track"
     saved = OGG_DIR / f"{safe} [{key}].ogg"
     with _convert_locks.setdefault(key, threading.Lock()):  # the same song is never converted twice at once
+        # found by its key alone, so renaming a song (or fixing its artist) doesn't force a reconversion
+        older = next(iter(OGG_DIR.glob(f"* [[]{key}[]].ogg")), None) if OGG_DIR.is_dir() else None
+        if older:
+            saved = older
         if not saved.exists():
             OGG_DIR.mkdir(exist_ok=True)
             tmp = OGG_DIR / f"{key}.part.ogg"  # so a failed conversion is never kept
