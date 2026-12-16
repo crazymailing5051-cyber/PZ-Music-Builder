@@ -837,22 +837,43 @@ def describe(intro, units, extra_tags="", limit=STEAM_DESC_LIMIT):
 _convert_locks = {}
 
 
+_index_lock = threading.Lock()
+
+
+def _index_edit(src, name=None):
+    """converted_songs/index.json remembers which saved copy belongs to which source file, at any quality."""
+    path = OGG_DIR / "index.json"
+    with _index_lock:
+        try:
+            index = json.loads(path.read_text("utf-8"))
+        except (OSError, ValueError):
+            index = {}
+        if name is None:
+            return index.get(src)
+        if index.get(src) != name:
+            index[src] = name
+            OGG_DIR.mkdir(exist_ok=True)
+            path.write_text(json.dumps(index), "utf-8")
+
+
 def convert_cached(ff, srcs, dst, quality, mono, name):
-    """Convert once and keep the .ogg; later builds copy it unless the source or settings changed."""
+    """Convert once and keep the .ogg. Any saved copy of the same source is reused, whatever quality it was made at,
+    unless nothing has been saved for it yet."""
     stamp = "|".join(f"{s}|{Path(s).stat().st_size}|{Path(s).stat().st_mtime_ns}" for s in srcs)
+    src = hashlib.md5(stamp.encode("utf-8")).hexdigest()
     key = hashlib.md5(f"{stamp}|{quality}|{mono}".encode("utf-8")).hexdigest()[:8]
     safe = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "", name).strip(" .")[:80] or "Track"
-    saved = OGG_DIR / f"{safe} [{key}].ogg"
-    with _convert_locks.setdefault(key, threading.Lock()):  # the same song is never converted twice at once
-        # found by its key alone, so renaming a song (or fixing its artist) doesn't force a reconversion
-        older = next(iter(OGG_DIR.glob(f"* [[]{key}[]].ogg")), None) if OGG_DIR.is_dir() else None
-        if older:
-            saved = older
-        if not saved.exists():
+    with _convert_locks.setdefault(src, threading.Lock()):  # the same song is never converted twice at once
+        exact = next(iter(OGG_DIR.glob(f"* [[]{key}[]].ogg")), None) if OGG_DIR.is_dir() else None
+        other = OGG_DIR / (_index_edit(src) or "-")
+        saved = exact or (other if other.is_file() else None)
+        if not saved:
             OGG_DIR.mkdir(exist_ok=True)
+            saved = OGG_DIR / f"{safe} [{key}].ogg"
             tmp = OGG_DIR / f"{key}.part.ogg"  # so a failed conversion is never kept
             convert(ff, srcs, tmp, quality, mono)
             tmp.replace(saved)
+        _index_edit(src, saved.name)
     shutil.copyfile(saved, dst)
 
 
