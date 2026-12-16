@@ -834,17 +834,21 @@ def describe(intro, units, extra_tags="", limit=STEAM_DESC_LIMIT):
     return text[:limit]
 
 
+_convert_locks = {}
+
+
 def convert_cached(ff, srcs, dst, quality, mono, name):
     """Convert once and keep the .ogg; later builds copy it unless the source or settings changed."""
     stamp = "|".join(f"{s}|{Path(s).stat().st_size}|{Path(s).stat().st_mtime_ns}" for s in srcs)
     key = hashlib.md5(f"{stamp}|{quality}|{mono}".encode("utf-8")).hexdigest()[:8]
     safe = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "", name).strip(" .")[:80] or "Track"
     saved = OGG_DIR / f"{safe} [{key}].ogg"
-    if not saved.exists():
-        OGG_DIR.mkdir(exist_ok=True)
-        tmp = OGG_DIR / f"{key}.part.ogg"  # so a failed conversion is never kept
-        convert(ff, srcs, tmp, quality, mono)
-        tmp.replace(saved)
+    with _convert_locks.setdefault(key, threading.Lock()):  # the same song is never converted twice at once
+        if not saved.exists():
+            OGG_DIR.mkdir(exist_ok=True)
+            tmp = OGG_DIR / f"{key}.part.ogg"  # so a failed conversion is never kept
+            convert(ff, srcs, tmp, quality, mono)
+            tmp.replace(saved)
     shutil.copyfile(saved, dst)
 
 
@@ -2508,11 +2512,27 @@ class App:
             items, sounds, music, spawn, tracklist = "", "", "", "", ""
             total = len(units)
             quality = int(float(cfg["quality"] or 5))
+            # convert several songs at once (one ffmpeg per CPU core); already-converted songs are just copied
+            def job(u):
+                convert_cached(ff, [r["file"] for r in u["rows"]], media / "sound" / f"{u['id']}.ogg", quality, cfg["mono"],
+                               f"{u['artist']} - {u['title']}" if u["artist"] else u["title"])
+                return u["title"]
+
+            workers = max(2, min(os.cpu_count() or 4, 16))
+            with ThreadPoolExecutor(workers) as pool:
+                futures = [pool.submit(job, u) for u in units]
+                for done, fut in enumerate(as_completed(futures), 1):
+                    try:
+                        title = fut.result()
+                    except Exception:
+                        for f in futures:
+                            f.cancel()
+                        raise
+                    if done % 3 == 0 or done == total:
+                        self.ui(lambda n=done, t=title: (self.status.set(f"Converted {n}/{total} (using {workers} at once): {t}"),
+                                                         self.progress.set(max(n / total * 100, 1))))
             for n, u in enumerate(units, 1):
                 iid = u["id"]
-                self.ui(lambda n=n, t=u["title"]: (self.status.set(f"Converting {n}/{total}: {t}"), self.progress.set((n - 1) / total * 100)))
-                convert_cached(ff, [r["file"] for r in u["rows"]], media / "sound" / f"{iid}.ogg", quality, cfg["mono"],
-                               f"{u['artist']} - {u['title']}" if u["artist"] else u["title"])
                 names = [x.strip() for x in cfg["tc_" + u["kind"].lower()].split(",") if x.strip()]
                 if names and not u["icon"]:
                     icon = names[hashlib.md5(iid.encode()).digest()[0] % len(names)]
